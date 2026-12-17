@@ -3,6 +3,7 @@ import http.cookiejar
 import html as html_lib
 import os
 import re
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,7 +46,10 @@ def _configure_admin_urls():
     ADMIN_LIST_URL = ADMIN_ORIGIN + ADMIN_REDIRECT_PATH
     ADMIN_PUSH_URL = ADMIN_ORIGIN + parsed.path + "/thongbao"
 
-STUDENT_FIELDS = ("Môn thi", "SBD", "MSV", "Họ và tên", "Lần thi", "Ngày thi", "Ca thi", "Phòng")
+# Điểm thành phần và điểm quá trình; giữ nguyên chuỗi trong PDF (VD: "9,5", "10").
+SCORE_FIELDS = ("TP1", "TP2", "ĐQT")
+STUDENT_FIELDS = ("Môn thi", "SBD", "MSV", "Họ và tên", *SCORE_FIELDS,
+                  "Lần thi", "Ngày thi", "Ca thi", "Phòng")
 STUDENT_HEADERS = ("SBD", "Mã HVSV", "Họ đệm", "Tên", "Lần thi", "Ngày thi", "Ca thi", "Phòng")
 
 class _AdminHTML(HTMLParser):
@@ -189,8 +193,15 @@ def clean(value):
     return " ".join(str(value or "").split())
 
 
+def _score_columns(header):
+    """Vị trí cột TP1, TP2, ĐQT; cột nào PDF không có thì bỏ qua (điểm để trống)."""
+    keys = [unicodedata.normalize("NFC", cell).upper().replace(" ", "").replace("\u00d0", "\u0110")
+            for cell in header]
+    return {name: keys.index(name) for name in SCORE_FIELDS if name in keys}
+
+
 def extract_students(pdf_path):
-    """Trang nối tiếp dùng tên môn gần nhất; cho phép ca thi để trống."""
+    """Trang nối tiếp dùng tên môn gần nhất; cho phép ca thi và điểm để trống."""
     students = []
     subject = None
     with pdfplumber.open(pdf_path) as pdf:
@@ -209,13 +220,14 @@ def extract_students(pdf_path):
                 if "STT" not in header or not all(name in header for name in STUDENT_HEADERS):
                     continue
                 index = {name: header.index(name) for name in (*STUDENT_HEADERS, "STT")}
+                index.update(_score_columns(header))
                 for row in table[1:]:
                     if not row or index["STT"] >= len(row) or not clean(row[index["STT"]]).isdigit():
                         continue
 
                     def cell(name):
-                        position = index[name]
-                        return clean(row[position]) if position < len(row) else ""
+                        position = index.get(name)
+                        return clean(row[position]) if position is not None and position < len(row) else ""
 
                     if not cell("Mã HVSV") or any(
                         not cell(field) for field in ("SBD", "Ngày thi", "Phòng")
@@ -226,6 +238,9 @@ def extract_students(pdf_path):
                         "SBD": cell("SBD"),
                         "MSV": cell("Mã HVSV"),
                         "Họ và tên": clean(f'{cell("Họ đệm")} {cell("Tên")}'),
+                        "TP1": cell("TP1"),
+                        "TP2": cell("TP2"),
+                        "ĐQT": cell("ĐQT"),
                         "Lần thi": cell("Lần thi"),
                         "Ngày thi": cell("Ngày thi"),
                         "Ca thi": cell("Ca thi"),
